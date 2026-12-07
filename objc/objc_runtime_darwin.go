@@ -761,8 +761,7 @@ type IMP uintptr
 func NewIMP(fn any) IMP {
 	imp, err := newIMP(fn)
 	if err != nil {
-		// Preserve the original panic value for callers that recover it.
-		panic(err.(*impError).panicValue)
+		panic(err)
 	}
 	return imp
 }
@@ -776,35 +775,22 @@ func encodeSignatureType(typ reflect.Type) (string, error) {
 	return encodeType(typ, false)
 }
 
-// impError retains the original panic value while reporting RegisterClass errors.
-type impError struct {
-	panicValue any
-}
-
-func (e *impError) Error() string {
-	return fmt.Sprintf("objc: failed to create IMP: %v", e.panicValue)
-}
-
 // newIMP is like NewIMP but returns an error instead of panicking.
 func newIMP(fn any) (imp IMP, err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			err = &impError{panicValue: r}
-		}
-	}()
 	ty := reflect.TypeOf(fn)
-	if ty.Kind() != reflect.Func {
-		panic("objc: not a function")
+	if ty == nil || ty.Kind() != reflect.Func {
+		return 0, errors.New("objc: not a function")
 	}
 	// IMP is stricter than a normal callback
 	// id (*IMP)(id, SEL, ...)
-	switch {
-	case ty.NumIn() < 2:
-		fallthrough
-	case ty.In(0) != reflect.TypeFor[ID]():
-		fallthrough
-	case ty.In(1) != reflect.TypeFor[SEL]():
-		panic("objc: NewIMP must take a (id, SEL) as its first two arguments; got " + ty.String())
+	if ty.NumIn() < 2 || ty.In(0) != reflect.TypeFor[ID]() || ty.In(1) != reflect.TypeFor[SEL]() {
+		return 0, errors.New("objc: NewIMP must take a (id, SEL) as its first two arguments; got " + ty.String())
 	}
+	// NewCallback panics on unsupported signatures; report that as an error.
+	defer func() {
+		if r := recover(); r != nil {
+			imp, err = 0, fmt.Errorf("objc: failed to create IMP: %v", r)
+		}
+	}()
 	return IMP(purego.NewCallback(fn)), nil
 }
