@@ -16,10 +16,8 @@ import (
 	"github.com/ebitengine/purego/internal/testlib"
 )
 
-type wordCallbackCaller func(uintptr, int32, *uintptr, uintptr) uintptr
-
 type wordCallbackLibrary struct {
-	call   wordCallbackCaller
+	call   func(uintptr, int32, *uintptr, uintptr) uintptr
 	thread func(uintptr, *uintptr) int32
 	caller uintptr
 }
@@ -57,8 +55,10 @@ func hashWords(values ...uintptr) uintptr {
 	return hash
 }
 
-func wordCallbacks() []any {
-	return []any{
+// NewCallback owns its slots for the process lifetime. Reuse test callbacks
+// across tests, benchmark calibration, and repeated -count runs.
+var registeredWordCallbacks = sync.OnceValue(func() []uintptr {
+	fns := []any{
 		func() uintptr { return hashWords() },
 		func(a uintptr) uintptr { return hashWords(a) },
 		func(a, b uintptr) uintptr { return hashWords(a, b) },
@@ -70,13 +70,8 @@ func wordCallbacks() []any {
 		func(a, b, c, d, e, f, g, h uintptr) uintptr { return hashWords(a, b, c, d, e, f, g, h) },
 		func(a, b, c, d, e, f, g, h, i uintptr) uintptr { return hashWords(a, b, c, d, e, f, g, h, i) },
 	}
-}
-
-// NewCallback owns its slots for the process lifetime. Reuse test callbacks
-// across tests, benchmark calibration, and repeated -count runs.
-var registeredWordCallbacks = sync.OnceValue(func() []uintptr {
-	var callbacks []uintptr
-	for _, fn := range wordCallbacks() {
+	callbacks := make([]uintptr, 0, len(fns))
+	for _, fn := range fns {
 		callbacks = append(callbacks, purego.NewCallback(fn))
 	}
 	return callbacks
@@ -161,7 +156,7 @@ var wordNestedCallback = sync.OnceValue(func() uintptr {
 		// share arguments with the outer callback. Pass the current library's
 		// address so a cached callback never retains an unloaded C function.
 		_ = register()
-		var call wordCallbackCaller
+		var call func(uintptr, int32, *uintptr, uintptr) uintptr
 		purego.RegisterFunc(&call, caller)
 		arg := a
 		return call(inner, 1, &arg, 1) + 1
