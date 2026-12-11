@@ -234,3 +234,77 @@ double stack_32_mixed_int_float(
            f9 * 25 + f10 * 26 + f11 * 27 + f12 * 28 +
            f13 * 29 + f14 * 30 + f15 * 31 + f16 * 32;
 }
+
+int64_t arm_int64_unaligned_in_registers(uintptr_t a1, int64_t a2) {
+    return (int64_t)a1 * 123 + a2;
+}
+
+int64_t arm_int64_unaligned_on_stack(uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5, int64_t a6) {
+    return (int64_t)a1 * 1 + (int64_t)a2 * 2 + (int64_t)a3 * 3 + (int64_t)a4 * 4 +
+           (int64_t)a5 * 5 + a6;
+}
+
+int64_t arm_int64_unaligned_on_stack_after_floats(
+    uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4, /* these args are going to integer registers */
+    float f1, float f2, float f3, float f4, /* these args are going to float registers */
+    float f5, float f6, float f7, float f8,
+    float f9, float f10, float f11, float f12,
+    float f13, float f14, float f15, float f16,
+    float f17, /* this is a first arg on stack */
+    int64_t a5 /* this arg must be padded */
+) {
+    return (int64_t)a1 * 1 + (int64_t)a2 * 2 + (int64_t)a3 * 3 + (int64_t)a4 * 4 + a5;
+}
+
+double arm_float64_unaligned_in_registers(uintptr_t a1, double a2) {
+    return (double)a1 * 123.5 + a2;
+}
+
+double arm_float64_unaligned_on_stack(uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5, double a6) {
+    return (double)a1 * 1 + (double)a2 * 2 + (double)a3 * 3 + (double)a4 * 4 +
+           (double)a5 * 5 + a6;
+}
+
+typedef int32_t (*AddFunc)(int32_t, int32_t);
+
+int32_t returned_add(int32_t a, int32_t b) {
+    return a + b;
+}
+
+AddFunc return_func_ptr(void) {
+    return returned_add;
+}
+
+AddFunc return_null_func_ptr(void) {
+    return NULL;
+}
+
+int32_t stack_callback(uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4,
+                       uintptr_t a5, uintptr_t a6, uintptr_t a7, uintptr_t a8,
+                       uintptr_t (*callback)(uintptr_t, uintptr_t), int32_t a, int32_t b) {
+    return (int32_t)(callback(a, b) + a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8);
+}
+
+int32_t stack_slice(uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4,
+                    uintptr_t a5, uintptr_t a6, uintptr_t a7, uintptr_t a8,
+                    const int32_t *p, int32_t x) {
+    return p[0] + x;
+}
+
+#if defined(__i386__) || defined(__x86_64__)
+// stack_misalignment returns the caller's stack pointer modulo 16 at the call.
+// The i386 System V and x86-64 ABIs require it to be 0.
+__attribute__((naked)) uint32_t stack_misalignment(void) {
+#if defined(__i386__)
+    __asm__(
+        "leal 4(%esp), %eax\n\t"
+        "andl $15, %eax\n\t"
+        "ret");
+#else
+    __asm__(
+        "leaq 8(%rsp), %rax\n\t"
+        "andl $15, %eax\n\t"
+        "ret");
+#endif
+}
+#endif

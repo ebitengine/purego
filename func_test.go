@@ -5,25 +5,33 @@ package purego_test
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
-	"os/exec"
+	"math"
 	"path/filepath"
+	"reflect"
 	"runtime"
+	"strconv"
 	"strings"
+	"structs"
+	"sync"
 	"testing"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
 	"github.com/ebitengine/purego/internal/load"
+	"github.com/ebitengine/purego/internal/testlib"
 )
 
 func getSystemLibrary() (string, error) {
 	switch runtime.GOOS {
-	case "darwin":
+	case "android":
+		return "libc.so", nil
+	case "darwin", "ios":
 		return "/usr/lib/libSystem.B.dylib", nil
 	case "freebsd":
 		return "libc.so.7", nil
+	case "illumos":
+		return "libc.so.1", nil
 	case "linux":
 		return "libc.so.6", nil
 	case "netbsd":
@@ -33,6 +41,40 @@ func getSystemLibrary() (string, error) {
 	default:
 		return "", fmt.Errorf("GOOS=%s is not supported", runtime.GOOS)
 	}
+}
+
+func TestRegisterFunc_ConcurrentPointerReturn(t *testing.T) {
+	library, err := getSystemLibrary()
+	if err != nil {
+		t.Fatalf("couldn't get system library: %s", err)
+	}
+	libc, err := load.OpenLibrary(library)
+	if err != nil {
+		t.Fatalf("failed to dlopen: %s", err)
+	}
+
+	var alloc func(uint64) *byte
+	var free func(*byte)
+	purego.RegisterLibFunc(&alloc, libc, "malloc")
+	purego.RegisterLibFunc(&free, libc, "free")
+
+	var wg sync.WaitGroup
+
+	for i := range runtime.NumCPU() {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for range 400_000 {
+				ptr := alloc(5)
+				if ptr == nil {
+					continue
+				}
+				free(ptr)
+			}
+		}(i)
+	}
+
+	wg.Wait()
 }
 
 func TestRegisterFunc(t *testing.T) {
@@ -139,14 +181,114 @@ func TestRegisterLibFunc_Bool(t *testing.T) {
 	}
 }
 
-func TestABI(t *testing.T) {
-	if runtime.GOOS == "windows" && runtime.GOARCH == "386" {
-		t.Skip("need a 32bit gcc to run this test") // TODO: find 32bit gcc for test
+func TestNewCallback_NotAFunction(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		fn   any
+	}{
+		{"nil", nil},
+		{"int", 42},
+		{"string", "not a function"},
+		{"pointer", new(int)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			defer func() {
+				r := recover()
+				if r == nil {
+					t.Fatal("NewCallback did not panic")
+				}
+				const want = "purego: the type must be a function but was not"
+				if got := fmt.Sprint(r); got != want {
+					t.Fatalf("panic mismatch:\n  got:  %q\n  want: %q", got, want)
+				}
+			}()
+			purego.NewCallback(tc.fn)
+		})
 	}
+}
+
+func TestRegisterFunc_InvalidFunctionPointer(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		fptr any
+		want string
+	}{
+		{"nil", nil, "purego: fptr must be a non-nil function pointer"},
+		{"non_pointer", 42, "purego: fptr must be a non-nil function pointer"},
+		{"function_value", func() {}, "purego: fptr must be a non-nil function pointer"},
+		{"nil_function_pointer", (*func())(nil), "purego: fptr must be a non-nil function pointer"},
+		{"pointer_to_non_function", new(int), "purego: fptr must be a function pointer"},
+		{"pointer_to_function_pointer", new(*func()), "purego: fptr must be a function pointer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			defer func() {
+				r := recover()
+				if r == nil {
+					t.Fatal("RegisterFunc did not panic")
+				}
+				if got := fmt.Sprint(r); got != tc.want {
+					t.Fatalf("panic mismatch:\n  got:  %q\n  want: %q", got, tc.want)
+				}
+			}()
+			purego.RegisterFunc(tc.fptr, 1)
+		})
+	}
+}
+
+func TestRegisterFunc_StackCallback(t *testing.T) {
+	if runtime.GOARCH != "arm" && runtime.GOARCH != "arm64" && runtime.GOARCH != "386" && runtime.GOARCH != "amd64" && runtime.GOARCH != "loong64" && runtime.GOARCH != "ppc64le" && runtime.GOARCH != "riscv64" && runtime.GOARCH != "s390x" {
+		t.Skip("Platform doesn't support callbacks")
+	}
+	libFileName := filepath.Join(t.TempDir(), "abitest.so")
+	if err := testlib.BuildSharedLib(t, "CC", libFileName, filepath.Join("testdata", "abitest", "abi_test.c")); err != nil {
+		t.Fatal(err)
+	}
+	lib, err := load.OpenLibrary(libFileName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := load.CloseLibrary(lib); err != nil {
+			t.Error(err)
+		}
+	}()
+	var fn func(a1, a2, a3, a4, a5, a6, a7, a8 uintptr, callback func(purego.CDecl, uintptr, uintptr) uintptr, a, b int32) int32
+	purego.RegisterLibFunc(&fn, lib, "stack_callback")
+	got := fn(1, 2, 3, 4, 5, 6, 7, 8, func(_ purego.CDecl, a, b uintptr) uintptr { return a + b }, 40, 2)
+	if got != 78 {
+		t.Errorf("stack callback returned %d, want 78", got)
+	}
+}
+
+func TestRegisterFunc_StackAlignment(t *testing.T) {
+	if runtime.GOARCH != "amd64" && (runtime.GOOS != "linux" || runtime.GOARCH != "386") {
+		t.Skip("stack alignment is checked only on amd64 and linux/386")
+	}
+	libFileName := filepath.Join(t.TempDir(), "abitest.so")
+	if err := testlib.BuildSharedLib(t, "CC", libFileName, filepath.Join("testdata", "abitest", "abi_test.c")); err != nil {
+		t.Fatal(err)
+	}
+	lib, err := load.OpenLibrary(libFileName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := load.CloseLibrary(lib); err != nil {
+			t.Error(err)
+		}
+	}()
+	var fn func() uint32
+	purego.RegisterLibFunc(&fn, lib, "stack_misalignment")
+	if got := fn(); got != 0 {
+		t.Errorf("stack pointer modulo 16 at the C call: got %d, want 0", got)
+	}
+}
+
+func TestABI(t *testing.T) {
 	libFileName := filepath.Join(t.TempDir(), "abitest.so")
 	t.Logf("Build %v", libFileName)
 
-	if err := buildSharedLib("CC", libFileName, filepath.Join("testdata", "abitest", "abi_test.c")); err != nil {
+	if err := testlib.BuildSharedLib(t, "CC", libFileName, filepath.Join("testdata", "abitest", "abi_test.c")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -159,6 +301,14 @@ func TestABI(t *testing.T) {
 			t.Fatalf("failed to close library: %s", err)
 		}
 	}()
+	{
+		var fn func(a1, a2, a3, a4, a5, a6, a7, a8 uintptr, p []int32, x int32) int32
+		purego.RegisterLibFunc(&fn, lib, "stack_slice")
+		got := fn(0, 0, 0, 0, 0, 0, 0, 0, []int32{40}, 2)
+		if got != 42 {
+			t.Errorf("stack slice returned %d, want 42", got)
+		}
+	}
 	{
 		const cName = "stack_uint8_t"
 		const expect = 2047
@@ -201,14 +351,29 @@ func TestABI(t *testing.T) {
 			t.Fatalf("%s: got %q, want %q", cName, res, want)
 		}
 	}
+	{
+		const cName = "return_func_ptr"
+		var fn func() func(a, b int32) int32
+		purego.RegisterLibFunc(&fn, lib, cName)
+		add := fn()
+		const expect = 5
+		if res := add(2, 3); res != expect {
+			t.Fatalf("%s: got %d, want %d", cName, res, expect)
+		}
+	}
+	{
+		const cName = "return_null_func_ptr"
+		var fn func() func(a, b int32) int32
+		purego.RegisterLibFunc(&fn, lib, cName)
+		if fn() != nil {
+			t.Fatalf("%s: got a non-nil func, want nil", cName)
+		}
+	}
 }
 
 func TestABI_ArgumentPassing(t *testing.T) {
-	if runtime.GOOS == "windows" && runtime.GOARCH == "386" {
-		t.Skip("need a 32bit gcc to run this test") // TODO: find 32bit gcc for test
-	}
 	libFileName := filepath.Join(t.TempDir(), "abitest.so")
-	if err := buildSharedLib("CC", libFileName, filepath.Join("testdata", "abitest", "abi_test.c")); err != nil {
+	if err := testlib.BuildSharedLib(t, "CC", libFileName, filepath.Join("testdata", "abitest", "abi_test.c")); err != nil {
 		t.Fatal(err)
 	}
 	lib, err := load.OpenLibrary(libFileName)
@@ -340,11 +505,20 @@ func TestABI_ArgumentPassing(t *testing.T) {
 		},
 		{
 			name: "8int_hfa4_stack",
-			fn:   new(func(*byte, uintptr, int32, int32, int32, int32, int32, int32, int32, int32, struct{ x, y, z, w float32 })),
-			cFn:  "stack_8int_hfa4_stack",
+			fn: new(func(*byte, uintptr, int32, int32, int32, int32, int32, int32, int32, int32, struct {
+				_          structs.HostLayout
+				x, y, z, w float32
+			})),
+			cFn: "stack_8int_hfa4_stack",
 			call: func(f any) string {
 				buf := make([]byte, 256)
-				(*f.(*func(*byte, uintptr, int32, int32, int32, int32, int32, int32, int32, int32, struct{ x, y, z, w float32 })))(&buf[0], 256, 1, 2, 3, 4, 5, 6, 7, 8, struct{ x, y, z, w float32 }{10.0, 20.0, 30.0, 40.0})
+				(*f.(*func(*byte, uintptr, int32, int32, int32, int32, int32, int32, int32, int32, struct {
+					_          structs.HostLayout
+					x, y, z, w float32
+				})))(&buf[0], 256, 1, 2, 3, 4, 5, 6, 7, 8, struct {
+					_          structs.HostLayout
+					x, y, z, w float32
+				}{x: 10.0, y: 20.0, z: 30.0, w: 40.0})
 				return string(buf[:bytes.IndexByte(buf, 0)])
 			},
 			want: "1:2:3:4:5:6:7:8:10.0:20.0:30.0:40.0",
@@ -352,6 +526,7 @@ func TestABI_ArgumentPassing(t *testing.T) {
 		{
 			name: "8int_mixed_struct",
 			fn: new(func(*byte, uintptr, int32, int32, int32, int32, int32, int32, int32, int32, struct {
+				_ structs.HostLayout
 				a int32
 				b float32
 			})),
@@ -359,15 +534,98 @@ func TestABI_ArgumentPassing(t *testing.T) {
 			call: func(f any) string {
 				buf := make([]byte, 256)
 				(*f.(*func(*byte, uintptr, int32, int32, int32, int32, int32, int32, int32, int32, struct {
+					_ structs.HostLayout
 					a int32
 					b float32
 				})))(&buf[0], 256, 1, 2, 3, 4, 5, 6, 7, 8, struct {
+					_ structs.HostLayout
 					a int32
 					b float32
-				}{9, 10.0})
+				}{a: 9, b: 10.0})
 				return string(buf[:bytes.IndexByte(buf, 0)])
 			},
 			want: "1:2:3:4:5:6:7:8:9:10.0",
+		},
+		{
+			// check if unaligned 64bit argument and 64bit returned value is properly passed via registers
+			// arm-specific but must work everywhere
+			name: "arm_int64_unaligned_in_registers",
+			fn:   new(func(uintptr, int64) int64),
+			cFn:  "arm_int64_unaligned_in_registers",
+			call: func(f any) string {
+				fn := *(f).(*func(x uintptr, y int64) int64)
+				return strconv.FormatInt(fn(456, math.MaxInt32+1500), 10)
+			},
+			want: strconv.FormatInt(456*123+math.MaxInt32+1500, 10),
+		},
+		{
+			// check if unaligned 64bit argument and 64bit returned value is properly passed via stack
+			// arm-specific but must work everywhere
+			name: "arm_int64_unaligned_on_stack",
+			fn:   new(func(uintptr, uintptr, uintptr, uintptr, uintptr, int64) int64),
+			cFn:  "arm_int64_unaligned_on_stack",
+			call: func(f any) string {
+				fn := *(f).(*func(a1, a2, a3, a4, a5 uintptr, a6 int64) int64)
+				return strconv.FormatInt(fn(12, 34, 56, 78, 90, math.MaxInt32+1500), 10)
+			},
+			want: strconv.FormatInt(12*1+34*2+56*3+78*4+90*5+math.MaxInt32+1500, 10),
+		},
+		{
+			// check if unaligned 64bit argument and 64bit returned value is properly passed via stack when it's occupied by floats
+			// arm-specific but must work everywhere
+			name: "arm_int64_unaligned_on_stack_after_floats",
+			fn: new(func(
+				uintptr, uintptr, uintptr, uintptr,
+				float32, float32, float32, float32,
+				float32, float32, float32, float32,
+				float32, float32, float32, float32,
+				float32, float32, float32, float32,
+				float32, int64,
+			) int64),
+			cFn: "arm_int64_unaligned_on_stack_after_floats",
+			call: func(f any) string {
+				fn := *(f).(*func(
+					a1, a2, a3, a4 uintptr,
+					f1, f2, f3, f4 float32,
+					f5, f6, f7, f8 float32,
+					f9, f10, f11, f12 float32,
+					f13, f14, f15, f16 float32,
+					f17 float32, a5 int64,
+				) int64)
+				return strconv.FormatInt(fn(
+					12, 34, 56, 78,
+					0, 0, 0, 0,
+					0, 0, 0, 0,
+					0, 0, 0, 0,
+					0, 0, 0, 0,
+					0, math.MaxInt32+1500,
+				), 10)
+			},
+			want: strconv.FormatInt(12*1+34*2+56*3+78*4+math.MaxInt32+1500, 10),
+		},
+		{
+			// check if unaligned float 64bit argument and float 64bit returned value is properly passed via registers
+			// arm-softfloat-specific but must work everywhere
+			name: "arm_float64_unaligned_in_registers",
+			fn:   new(func(uintptr, float64) float64),
+			cFn:  "arm_float64_unaligned_in_registers",
+			call: func(f any) string {
+				fn := *(f).(*func(x uintptr, y float64) float64)
+				return strconv.FormatFloat(fn(456, math.MaxFloat32+1500), 'b', 10, 64)
+			},
+			want: strconv.FormatFloat(456*123.5+math.MaxFloat32+1500, 'b', 10, 64),
+		},
+		{
+			// check if unaligned float 64bit argument and float 64bit returned value is properly passed via stack
+			// arm-softfloat-specific but must work everywhere
+			name: "arm_float64_unaligned_on_stack",
+			fn:   new(func(uintptr, uintptr, uintptr, uintptr, uintptr, float64) float64),
+			cFn:  "arm_float64_unaligned_on_stack",
+			call: func(f any) string {
+				fn := *(f).(*func(a1, a2, a3, a4, a5 uintptr, a6 float64) float64)
+				return strconv.FormatFloat(fn(12, 34, 56, 78, 90, math.MaxFloat32+1500), 'b', 10, 64)
+			},
+			want: strconv.FormatFloat(12*1+34*2+56*3+78*4+90*5+math.MaxFloat32+1500, 'b', 10, 64),
 		},
 	}
 
@@ -376,7 +634,8 @@ func TestABI_ArgumentPassing(t *testing.T) {
 			if tt.name == "20_int32" && runtime.GOARCH == "ppc64le" {
 				t.Skip("ppc64le retains the 15-argument limit")
 			}
-			if tt.name == "10_float32" && (runtime.GOARCH == "loong64" || runtime.GOARCH == "ppc64le" || runtime.GOARCH == "riscv64" || runtime.GOARCH == "s390x") {
+			if (tt.name == "10_float32" || tt.name == "arm_int64_unaligned_on_stack_after_floats") &&
+				(runtime.GOARCH == "loong64" || runtime.GOARCH == "ppc64le" || runtime.GOARCH == "riscv64" || runtime.GOARCH == "s390x") {
 				t.Skip("float32 stack arguments not yet supported on this platform")
 			}
 			// Struct tests require Darwin ARM64 or AMD64
@@ -680,40 +939,37 @@ func TestABI_TooManyArguments(t *testing.T) {
 	})
 }
 
-func buildSharedLib(compilerEnv, libFile string, sources ...string) error {
-	out, err := exec.Command("go", "env", compilerEnv).Output()
-	if err != nil {
-		return fmt.Errorf("go env %s error: %w", compilerEnv, err)
+func TestABI_StructReturnHiddenPointer(t *testing.T) {
+	// A struct returned in memory is passed a hidden pointer as the first
+	// integer argument, so maxArgs integer arguments plus it need one more slot
+	// than sysargs holds and RegisterFunc must reject the registration.
+	type bigStruct struct{ A, B, C uint64 } // larger than two eightbytes
+
+	if !purego.StructReturnInMemory(reflect.TypeFor[bigStruct]()) {
+		t.Skipf("GOARCH=%s does not return large structs via a hidden integer argument", runtime.GOARCH)
 	}
 
-	compiler := strings.TrimSpace(string(out))
-	if compiler == "" {
-		return errors.New("compiler not found")
+	in := make([]reflect.Type, purego.MaxArgs)
+	for i := range in {
+		in[i] = reflect.TypeFor[uintptr]()
 	}
+	fnType := reflect.FuncOf(in, []reflect.Type{reflect.TypeFor[bigStruct]()}, false)
+	fptr := reflect.New(fnType)
 
-	args := []string{"-shared", "-Wall", "-Werror", "-fPIC", "-o", libFile}
-	if runtime.GOARCH == "386" {
-		args = append(args, "-m32")
-	}
-	// macOS arm64 can run amd64 tests through Rossetta.
-	// Build the shared library based on the GOARCH and not
-	// the default behavior of the compiler.
-	if runtime.GOOS == "darwin" {
-		var arch string
-		switch runtime.GOARCH {
-		case "arm64":
-			arch = "arm64"
-		case "amd64":
-			arch = "x86_64"
+	defer func() {
+		switch r := recover(); {
+		case r == nil:
+			t.Fatal("RegisterFunc accepted the call; the hidden struct-return pointer was not counted against the stack limit")
+		case strings.Contains(fmt.Sprint(r), "too many stack arguments"):
+			// Expected: the guard fired.
+		case strings.Contains(fmt.Sprint(r), "only supported on"):
+			t.Skipf("struct returns are unsupported on this platform: %v", r)
 		default:
-			return fmt.Errorf("unknown macOS architecture %s", runtime.GOARCH)
+			t.Fatalf("unexpected panic: %v", r)
 		}
-		args = append(args, "-arch", arch)
-	}
-	cmd := exec.Command(compiler, append(args, sources...)...)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("compile lib: %w\n%q\n%s", err, cmd, string(out))
-	}
+	}()
 
-	return nil
+	// A non-zero cfn passes the nil check; the panic fires during the preflight
+	// argument count, before the function is ever called.
+	purego.RegisterFunc(fptr.Interface(), uintptr(1))
 }

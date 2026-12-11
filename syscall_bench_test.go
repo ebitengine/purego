@@ -11,6 +11,7 @@ import (
 
 	"github.com/ebitengine/purego"
 	"github.com/ebitengine/purego/internal/load"
+	"github.com/ebitengine/purego/internal/testlib"
 )
 
 // BenchmarkCallingMethods compares RegisterFunc, SyscallN, and Callback methods
@@ -37,7 +38,7 @@ func BenchmarkCallingMethods(b *testing.B) {
 
 	// Build C library for benchmarking
 	libFileName := filepath.Join(b.TempDir(), "libbenchmark.so")
-	if err := buildSharedLib("CC", libFileName, filepath.Join("testdata", "benchmarktest", "benchmark.c")); err != nil {
+	if err := testlib.BuildSharedLib(b, "CC", libFileName, filepath.Join("testdata", "benchmarktest", "benchmark.c")); err != nil {
 		b.Fatalf("Failed to build C library: %v", err)
 	}
 	b.Cleanup(func() {
@@ -116,7 +117,7 @@ func BenchmarkCallingMethods(b *testing.B) {
 				args := int64sToUintptrs(tc.args)
 				var result uintptr
 				b.ResetTimer()
-				for i := 0; i < b.N; i++ {
+				for range b.N {
 					result, _, _ = purego.SyscallN(tc.goFnPtr, args...)
 				}
 				b.StopTimer()
@@ -135,7 +136,7 @@ func BenchmarkCallingMethods(b *testing.B) {
 				args := int64sToUintptrs(tc.args)
 				var result uintptr
 				b.ResetTimer()
-				for i := 0; i < b.N; i++ {
+				for range b.N {
 					result, _, _ = purego.SyscallN(tc.cFnPtr, args...)
 				}
 				b.StopTimer()
@@ -165,7 +166,7 @@ func BenchmarkCallingMethods(b *testing.B) {
 
 				var result uintptr
 				b.ResetTimer()
-				for i := 0; i < b.N; i++ {
+				for range b.N {
 					result, _, _ = purego.SyscallN(tc.cCallbackPtr, callbackArgs...)
 				}
 				b.StopTimer()
@@ -205,40 +206,40 @@ func callRegisterFunc(registerFn any, n int, args []int64, iterations int) int64
 	switch n {
 	case 1:
 		f := registerFn.(*func(int64) int64)
-		for i := 0; i < iterations; i++ {
+		for range iterations {
 			result = (*f)(args[0])
 		}
 	case 2:
 		f := registerFn.(*func(int64, int64) int64)
-		for i := 0; i < iterations; i++ {
+		for range iterations {
 			result = (*f)(args[0], args[1])
 		}
 	case 3:
 		f := registerFn.(*func(int64, int64, int64) int64)
-		for i := 0; i < iterations; i++ {
+		for range iterations {
 			result = (*f)(args[0], args[1], args[2])
 		}
 	case 5:
 		f := registerFn.(*func(int64, int64, int64, int64, int64) int64)
-		for i := 0; i < iterations; i++ {
+		for range iterations {
 			result = (*f)(args[0], args[1], args[2], args[3], args[4])
 		}
 	case 10:
 		f := registerFn.(*func(int64, int64, int64, int64, int64, int64, int64, int64, int64, int64) int64)
-		for i := 0; i < iterations; i++ {
+		for range iterations {
 			result = (*f)(args[0], args[1], args[2], args[3], args[4],
 				args[5], args[6], args[7], args[8], args[9])
 		}
 	case 14:
 		f := registerFn.(*func(int64, int64, int64, int64, int64, int64, int64, int64, int64, int64, int64, int64, int64, int64) int64)
-		for i := 0; i < iterations; i++ {
+		for range iterations {
 			result = (*f)(args[0], args[1], args[2], args[3], args[4],
 				args[5], args[6], args[7], args[8], args[9],
 				args[10], args[11], args[12], args[13])
 		}
 	case 15:
 		f := registerFn.(*func(int64, int64, int64, int64, int64, int64, int64, int64, int64, int64, int64, int64, int64, int64, int64) int64)
-		for i := 0; i < iterations; i++ {
+		for range iterations {
 			result = (*f)(args[0], args[1], args[2], args[3], args[4],
 				args[5], args[6], args[7], args[8], args[9],
 				args[10], args[11], args[12], args[13], args[14])

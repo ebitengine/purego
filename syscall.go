@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2022 The Ebitengine Authors
 
-//go:build !386 && !arm && !ppc64le && (darwin || freebsd || linux || netbsd || windows)
+//go:build !386 && !arm && !ppc64le && (darwin || freebsd || illumos || linux || netbsd || windows)
 
 package purego
 
 import (
 	"runtime"
+	"structs"
 	"unsafe"
 )
 
@@ -14,7 +15,16 @@ const (
 	maxArgs = 32
 )
 
+// syscallArgs is the argument block handed to the syscall15 trampoline. On
+// platforms that go through internal/cgo it is passed to C as a
+// struct syscallArgs, so its layout must match the C ABI.
+//
+// The trampoline reports its results through this block: the return values go
+// to a1 and a2 and, where the platform captures errno, the error code goes to
+// a3. A trampoline that cannot capture errno must clear a3.
 type syscallArgs struct {
+	_ structs.HostLayout
+
 	fn, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15                uintptr
 	a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28, a29, a30, a31, a32 uintptr
 	f1, f2, f3, f4, f5, f6, f7, f8                                                      uintptr
@@ -43,7 +53,8 @@ func syscall_SyscallN(fn uintptr, sysargs []uintptr, floats []uintptr, r8 uintpt
 
 // SyscallN takes fn, a C function pointer and a list of arguments as uintptr.
 // There is an internal maximum number of arguments that SyscallN can take. It panics
-// when the maximum is exceeded. It returns the result and the libc error code if there is one.
+// when the maximum is exceeded. It returns the result and GetLastError on Windows or the errno on
+// platforms that capture it, otherwise 0.
 //
 // In order to call this function properly make sure to follow all the rules specified in [unsafe.Pointer]
 // especially point 4.

@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2022 The Ebitengine Authors
 
-// TODO: remove s390x cgo dependency once golang/go#77449 is resolved
-//go:build darwin || freebsd || (linux && (386 || amd64 || arm || arm64 || loong64 || ppc64le || riscv64 || (cgo && s390x))) || netbsd
+//go:build darwin || freebsd || illumos || (linux && (386 || amd64 || arm || arm64 || loong64 || ppc64le || riscv64 || (s390x && (cgo || go1.27)))) || netbsd
 
 package purego
 
 import (
+	"math"
 	"reflect"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"unsafe"
 )
 
@@ -23,13 +24,25 @@ func syscall_syscallN(fn uintptr, args ...uintptr) (r1, r2, err uintptr) {
 // This is useful when interoperating with C code requiring callbacks. The argument is expected to be a
 // function with zero or one uintptr-sized result. The function must not have arguments with size larger than the size
 // of uintptr. Only a limited number of callbacks may be created in a single Go process, and any memory allocated
-// for these callbacks is never released. At least 2000 callbacks can always be created. Although this function
+// for these callbacks is never released. At least 1024 callbacks can always be created. Although this function
 // provides similar functionality to windows.NewCallback it is distinct.
+//
+// Every call to NewCallback creates a new callback even for the same function value, so passing a Go callback to C
+// inside a loop (e.g. a qsort comparator) keeps consuming callbacks and eventually panics once they are exhausted.
+// The same happens when a func value is passed to a C function, as [RegisterFunc] creates a new callback for each
+// call. Create the callback once with NewCallback and reuse the returned pointer instead.
+//
+// As an optimization, a callback with zero to nine uintptr arguments and one uintptr result, such as
+// func(a, b uintptr) uintptr, is called without reflection and without allocating. The type has to match
+// exactly: a named function type, or any other argument or result type, goes through reflection.
 func NewCallback(fn any) uintptr {
 	ty := reflect.TypeOf(fn)
-	for i := 0; i < ty.NumIn(); i++ {
+	if ty == nil || ty.Kind() != reflect.Func {
+		panic("purego: the type must be a function but was not")
+	}
+	for i := range ty.NumIn() {
 		in := ty.In(i)
-		if !in.AssignableTo(reflect.TypeOf(CDecl{})) {
+		if !in.AssignableTo(reflect.TypeFor[CDecl]()) {
 			continue
 		}
 		if i != 0 {
@@ -45,8 +58,8 @@ const maxCB = 2000
 
 var cbs struct {
 	lock  sync.Mutex
-	numFn int                  // the number of functions currently in cbs.funcs
-	funcs [maxCB]reflect.Value // the saved callbacks
+	numFn int // the number of functions currently in cbs.funcs
+	funcs [maxCB]atomic.Pointer[func(*callbackArgs)]
 }
 
 func compileCallback(fn any) uintptr {
@@ -58,14 +71,14 @@ func compileCallback(fn any) uintptr {
 		panic("purego: function must not be nil")
 	}
 	ty := val.Type()
-	for i := 0; i < ty.NumIn(); i++ {
+	for i := range ty.NumIn() {
 		in := ty.In(i)
 		switch in.Kind() {
 		case reflect.Struct:
-			if i == 0 && in.AssignableTo(reflect.TypeOf(CDecl{})) {
+			if i == 0 && in.AssignableTo(reflect.TypeFor[CDecl]()) {
 				continue
 			}
-			ensureStructSupported()
+			ensureCallbackStructSupported()
 			checkStructFieldsSupported(in)
 			continue
 		case reflect.Interface, reflect.Func, reflect.Slice,
@@ -78,23 +91,100 @@ output:
 	switch {
 	case ty.NumOut() == 1:
 		switch ty.Out(0).Kind() {
+		case reflect.Struct:
+			ensureCallbackStructSupported()
+			checkStructFieldsSupported(ty.Out(0))
+			break output
 		case reflect.Pointer, reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
 			reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr,
-			reflect.Bool, reflect.UnsafePointer, reflect.Struct:
+			reflect.Bool, reflect.UnsafePointer:
 			break output
 		}
 		panic("purego: unsupported return type: " + ty.String())
 	case ty.NumOut() > 1:
 		panic("purego: callbacks can only have one return")
 	}
+	call := tryFastPath(fn)
+	if call == nil {
+		call = func(a *callbackArgs) {
+			callbackWrapReflect(a, val)
+		}
+	}
 	cbs.lock.Lock()
 	defer cbs.lock.Unlock()
 	if cbs.numFn >= maxCB {
 		panic("purego: the maximum number of callbacks has been reached")
 	}
-	cbs.funcs[cbs.numFn] = val
+	// Publish an immutable invoker before exposing its native address. Readers
+	// need no registration lock, and the slot keeps the Go closure alive.
+	cbs.funcs[cbs.numFn].Store(&call)
 	cbs.numFn++
 	return callbackasmAddr(cbs.numFn - 1)
+}
+
+// tryFastPath avoids reflect.Call for common callbacks whose arguments
+// and result are uintptr. Select the typed call once at registration, leaving
+// all other signatures on the existing reflection path. Do not reinterpret
+// function types: pointers require garbage collector metadata, and narrow
+// integers can have different ABI layouts.
+func tryFastPath(fn any) func(*callbackArgs) {
+	switch f := fn.(type) {
+	case func() uintptr:
+		return func(a *callbackArgs) {
+			a.result[0] = f()
+		}
+	case func(uintptr) uintptr:
+		return func(a *callbackArgs) {
+			a.result[0] = f(a.word(0))
+		}
+	case func(uintptr, uintptr) uintptr:
+		return func(a *callbackArgs) {
+			a.result[0] = f(a.word(0), a.word(1))
+		}
+	case func(uintptr, uintptr, uintptr) uintptr:
+		return func(a *callbackArgs) {
+			a.result[0] = f(a.word(0), a.word(1), a.word(2))
+		}
+	case func(uintptr, uintptr, uintptr, uintptr) uintptr:
+		return func(a *callbackArgs) {
+			a.result[0] = f(a.word(0), a.word(1), a.word(2), a.word(3))
+		}
+	case func(uintptr, uintptr, uintptr, uintptr, uintptr) uintptr:
+		return func(a *callbackArgs) {
+			a.result[0] = f(a.word(0), a.word(1), a.word(2), a.word(3), a.word(4))
+		}
+	case func(uintptr, uintptr, uintptr, uintptr, uintptr, uintptr) uintptr:
+		return func(a *callbackArgs) {
+			a.result[0] = f(a.word(0), a.word(1), a.word(2), a.word(3), a.word(4), a.word(5))
+		}
+	case func(uintptr, uintptr, uintptr, uintptr, uintptr, uintptr, uintptr) uintptr:
+		return func(a *callbackArgs) {
+			a.result[0] = f(a.word(0), a.word(1), a.word(2), a.word(3), a.word(4), a.word(5), a.word(6))
+		}
+	case func(uintptr, uintptr, uintptr, uintptr, uintptr, uintptr, uintptr, uintptr) uintptr:
+		return func(a *callbackArgs) {
+			a.result[0] = f(a.word(0), a.word(1), a.word(2), a.word(3), a.word(4), a.word(5), a.word(6), a.word(7))
+		}
+	case func(uintptr, uintptr, uintptr, uintptr, uintptr, uintptr, uintptr, uintptr, uintptr) uintptr:
+		return func(a *callbackArgs) {
+			a.result[0] = f(a.word(0), a.word(1), a.word(2), a.word(3), a.word(4), a.word(5), a.word(6), a.word(7), a.word(8))
+		}
+	default:
+		return nil
+	}
+}
+
+// word reads a pointer-sized integer argument from the saved C frame.
+// Such arguments occupy one full slot even on big-endian targets and Apple's
+// packed stack ABI. PPC64 and S390X keep stack arguments in a separate block.
+func (a *callbackArgs) word(i int) uintptr {
+	if i < numOfIntegerRegisters() {
+		return *(*uintptr)(a.integerRegister(i))
+	}
+	if stack := a.stackFrame(); stack != nil {
+		return *(*uintptr)(unsafe.Add(stack, uintptr(i-numOfIntegerRegisters())*ptrSize))
+	}
+	return *(*uintptr)(unsafe.Add(a.args, uintptr(numOfFloatRegisters()+i)*ptrSize))
 }
 
 const ptrSize = unsafe.Sizeof((*int)(nil))
@@ -107,6 +197,9 @@ const callbackMaxFrame = 64 * ptrSize
 var __callbackasm byte
 var callbackasmABI0 = uintptr(unsafe.Pointer(&__callbackasm))
 
+//go:linkname callbackasmAddrs callbackasmAddrs
+var callbackasmAddrs [maxCB]uintptr
+
 // callbackWrap_call allows the calling of the ABIInternal wrapper
 // which is required for runtime.cgocallback without the
 // <ABIInternal> tag which is only allowed in the runtime.
@@ -114,24 +207,29 @@ var callbackasmABI0 = uintptr(unsafe.Pointer(&__callbackasm))
 var callbackWrap_call = callbackWrap
 
 // callbackWrap is called by assembly code which determines which Go function to call.
-// This function takes the arguments and passes them to the Go function and returns the result.
+// It dispatches to the invoker registered for a.index, which is either a typed fast
+// path from tryFastPath or callbackWrapReflect.
 func callbackWrap(a *callbackArgs) {
-	cbs.lock.Lock()
-	fn := cbs.funcs[a.index]
-	cbs.lock.Unlock()
+	(*cbs.funcs[a.index].Load())(a)
+}
+
+// integerRegister locates a saved integer register for both dispatch paths.
+func (a *callbackArgs) integerRegister(i int) unsafe.Pointer {
+	return unsafe.Add(a.args, uintptr(numOfFloatRegisters()+i)*ptrSize)
+}
+
+// callbackWrapReflect reads the arguments from the saved C frame, calls fn through
+// reflection, and stores the result in a.
+func callbackWrapReflect(a *callbackArgs, fn reflect.Value) {
 	fnType := fn.Type()
 	args := make([]reflect.Value, fnType.NumIn())
 	frame := (*[callbackMaxFrame]uintptr)(a.args)
 	// stackFrame points to stack-passed arguments. On most architectures this is
 	// contiguous with frame (after register args), but on ppc64le it's separate.
 	var stackFrame *[callbackMaxFrame]uintptr
-	var intFrame *[callbackMaxFrame]uintptr
 	if sf := a.stackFrame(); sf != nil {
 		// Only ppc64le uses separate stackArgs pointer due to NOSPLIT constraints
 		stackFrame = (*[callbackMaxFrame]uintptr)(sf)
-	}
-	if intf := a.intFrame(); intf != nil {
-		intFrame = (*[callbackMaxFrame]uintptr)(intf)
 	}
 	// floatsN and intsN track the number of register slots used, not argument count.
 	// This distinction matters on ARM32 where float64 uses 2 slots (32-bit registers).
@@ -158,39 +256,68 @@ func callbackWrap(a *callbackArgs) {
 	stackByteOffset := uintptr(0)
 	for i := range args {
 		// slots is the number of pointer-sized slots the argument takes
-		var slots int
 		inType := fnType.In(i)
+		slots := int((inType.Size() + ptrSize - 1) / ptrSize)
 		switch inType.Kind() {
 		case reflect.Float32, reflect.Float64:
-			slots = int((fnType.In(i).Size() + ptrSize - 1) / ptrSize)
+			if isARMSoftFloat() {
+				// we should restore from integer slot, can skip unnecessary branching here
+				if isARMPaddingNeeded(inType, -1, intsN) {
+					intsN++
+				}
+				if intsN+slots <= numOfIntegerRegisters() {
+					// the integers begin after the floats in frame
+					args[i] = reflect.NewAt(inType, unsafe.Pointer(&frame[intsN+numOfFloatRegisters()])).Elem()
+					intsN += slots
+					continue
+				}
+				if isARMPaddingNeeded(inType, -1, stackSlot) {
+					stackSlot++
+				}
+				args[i] = reflect.NewAt(inType, unsafe.Pointer(&frame[stackSlot])).Elem()
+				stackSlot += slots
+				intsN += slots
+				continue
+			}
+
 			if floatsN+slots > numOfFloatRegisters() {
-				if runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" {
+				if isDarwin && runtime.GOARCH == "arm64" {
 					// Darwin ARM64: read from packed stack with proper alignment
 					args[i] = callbackArgFromStack(a.args, stackSlot, &stackByteOffset, inType)
 				} else if stackFrame != nil {
 					// ppc64le/s390x: stack args are in separate stackFrame
-					if runtime.GOARCH == "s390x" {
+					switch runtime.GOARCH {
+					case "ppc64le":
+						args[i] = callbackFloatFromDoubleSlot(unsafe.Pointer(&stackFrame[stackSlot]), inType)
+					case "s390x":
 						// s390x big-endian: sub-8-byte values are right-justified
 						args[i] = callbackArgFromSlotBigEndian(unsafe.Pointer(&stackFrame[stackSlot]), inType)
-					} else {
+					default:
 						args[i] = reflect.NewAt(inType, unsafe.Pointer(&stackFrame[stackSlot])).Elem()
 					}
+					stackSlot += slots
+				} else if isARMFloatPaddingNeeded(inType, -1, stackSlot) {
+					stackSlot++
+					args[i] = reflect.NewAt(inType, unsafe.Pointer(&frame[stackSlot])).Elem()
 					stackSlot += slots
 				} else {
 					args[i] = reflect.NewAt(inType, unsafe.Pointer(&frame[stackSlot])).Elem()
 					stackSlot += slots
 				}
 			} else {
-				if runtime.GOARCH == "s390x" {
+				switch runtime.GOARCH {
+				case "ppc64le":
+					args[i] = callbackFloatFromDoubleSlot(unsafe.Pointer(&frame[floatsN]), inType)
+				case "s390x":
 					// s390x big-endian: float32 is right-justified in 8-byte FPR slot
 					args[i] = callbackArgFromSlotBigEndian(unsafe.Pointer(&frame[floatsN]), inType)
-				} else {
+				default:
 					args[i] = reflect.NewAt(inType, unsafe.Pointer(&frame[floatsN])).Elem()
 				}
 			}
 			floatsN += slots
 		case reflect.Struct:
-			if i == 0 && inType.AssignableTo(reflect.TypeOf(CDecl{})) {
+			if i == 0 && inType.AssignableTo(reflect.TypeFor[CDecl]()) {
 				args[i] = reflect.Zero(inType)
 				continue
 			}
@@ -201,9 +328,11 @@ func callbackWrap(a *callbackArgs) {
 			args[i] = getCallbackStruct(inType, a.args, &floatsN, &intsN, &stackSlot, &stackByteOffset)
 			continue
 		default:
-			slots = int((inType.Size() + ptrSize - 1) / ptrSize)
+			if isARMPaddingNeeded(inType, -1, intsN) {
+				intsN++
+			}
 			if intsN+slots > numOfIntegerRegisters() {
-				if runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" {
+				if isDarwin && runtime.GOARCH == "arm64" {
 					// Darwin ARM64: read from packed stack with proper alignment
 					args[i] = callbackArgFromStack(a.args, stackSlot, &stackByteOffset, inType)
 				} else if stackFrame != nil {
@@ -215,22 +344,21 @@ func callbackWrap(a *callbackArgs) {
 						args[i] = reflect.NewAt(inType, unsafe.Pointer(&stackFrame[stackSlot])).Elem()
 					}
 					stackSlot += slots
+				} else if isARMPaddingNeeded(inType, -1, stackSlot) {
+					stackSlot++
+					args[i] = reflect.NewAt(inType, unsafe.Pointer(&frame[stackSlot])).Elem()
+					stackSlot += slots
 				} else {
 					args[i] = reflect.NewAt(inType, unsafe.Pointer(&frame[stackSlot])).Elem()
 					stackSlot += slots
 				}
 			} else {
-				if intFrame != nil {
-					args[i] = reflect.NewAt(inType, unsafe.Pointer(&intFrame[intsN])).Elem()
+				ptr := a.integerRegister(intsN)
+				if runtime.GOARCH == "s390x" {
+					// s390x big-endian: sub-8-byte values are right-justified in GPR slot.
+					args[i] = callbackArgFromSlotBigEndian(ptr, inType)
 				} else {
-					// the integers begin after the floats in frame
-					pos := intsN + numOfFloatRegisters()
-					if runtime.GOARCH == "s390x" {
-						// s390x big-endian: sub-8-byte values are right-justified in GPR slot
-						args[i] = callbackArgFromSlotBigEndian(unsafe.Pointer(&frame[pos]), inType)
-					} else {
-						args[i] = reflect.NewAt(inType, unsafe.Pointer(&frame[pos])).Elem()
-					}
+					args[i] = reflect.NewAt(inType, ptr).Elem()
 				}
 			}
 			intsN += slots
@@ -239,9 +367,13 @@ func callbackWrap(a *callbackArgs) {
 	ret := fn.Call(args)
 	if len(ret) > 0 {
 		switch k := ret[0].Kind(); k {
-		case reflect.Uint, reflect.Uint64, reflect.Uint32, reflect.Uint16, reflect.Uint8, reflect.Uintptr:
+		case reflect.Uint64:
+			a.setUint64Result(ret[0].Uint())
+		case reflect.Uint, reflect.Uint32, reflect.Uint16, reflect.Uint8, reflect.Uintptr:
 			a.result[0] = uintptr(ret[0].Uint())
-		case reflect.Int, reflect.Int64, reflect.Int32, reflect.Int16, reflect.Int8:
+		case reflect.Int64:
+			a.setInt64Result(ret[0].Int())
+		case reflect.Int, reflect.Int32, reflect.Int16, reflect.Int8:
 			a.result[0] = uintptr(ret[0].Int())
 		case reflect.Bool:
 			if ret[0].Bool() {
@@ -284,6 +416,18 @@ func callbackArgFromStack(argsBase unsafe.Pointer, stackSlot int, stackByteOffse
 	return reflect.NewAt(inType, ptr).Elem()
 }
 
+// callbackFloatFromDoubleSlot reads a floating-point callback argument from an
+// 8-byte register or stack slot on ppc64le, where a single-precision value is
+// held in double-precision format.
+func callbackFloatFromDoubleSlot(slotPtr unsafe.Pointer, inType reflect.Type) reflect.Value {
+	if inType.Kind() != reflect.Float32 {
+		return reflect.NewAt(inType, slotPtr).Elem()
+	}
+	v := reflect.New(inType).Elem()
+	v.SetFloat(math.Float64frombits(*(*uint64)(slotPtr)))
+	return v
+}
+
 // callbackArgFromSlotBigEndian reads an argument from an 8-byte slot on big-endian architectures.
 // On s390x:
 // - Integer types are right-justified in GPRs: sub-8-byte values are at offset (8 - size)
@@ -311,9 +455,9 @@ func callbackArgFromSlotBigEndian(slotPtr unsafe.Pointer, inType reflect.Type) r
 // and we want callback to arrive at
 // correspondent call instruction instead of start of
 // runtime.callbackasm.
-// On ARM, runtime.callbackasm is a series of mov and branch instructions.
-// R12 is loaded with the callback index. Each entry is two instructions,
-// hence 8 bytes.
+// On ARM, each entry loads R12 with MOVW and ORR before branching, hence 12 bytes.
+// On PPC64LE, every callback has a separate global-entry symbol so that an
+// external call initializes the TOC. callbackasmAddrs stores their addresses.
 func callbackasmAddr(i int) uintptr {
 	var entrySize int
 	switch runtime.GOARCH {
@@ -325,8 +469,12 @@ func callbackasmAddr(i int) uintptr {
 	case "386":
 		// On 386, each callback entry is MOVL $imm, CX (5 bytes) + JMP (5 bytes)
 		entrySize = 10
-	case "arm", "arm64", "loong64", "ppc64le", "riscv64":
-		// On ARM, ARM64, Loong64, PPC64LE and RISCV64, each entry is a MOV instruction
+	case "ppc64le":
+		return callbackasmAddrs[i]
+	case "arm":
+		entrySize = 12
+	case "arm64", "loong64", "riscv64":
+		// On ARM64, Loong64 and RISCV64, each entry is a MOV instruction
 		// followed by a branch instruction
 		entrySize = 8
 	case "s390x":

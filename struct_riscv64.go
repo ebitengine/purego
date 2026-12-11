@@ -8,6 +8,13 @@ import (
 	"unsafe"
 )
 
+// structReturnInMemory reports whether a struct return value is returned through
+// a caller-allocated hidden pointer passed as the first integer argument.
+// Aggregates larger than two eightbytes are returned in memory.
+func structReturnInMemory(outType reflect.Type) bool {
+	return outType.Size() > maxRegAllocStructSize
+}
+
 func getStruct(outType reflect.Type, syscall syscallArgs) reflect.Value {
 	outSize := outType.Size()
 
@@ -27,10 +34,10 @@ func getStruct(outType reflect.Type, syscall syscallArgs) reflect.Value {
 
 		// Homogeneous float aggregates override integer regs
 		if isAllFloats, numFields := isAllSameFloat(outType); isAllFloats {
-			if outType.Field(0).Type.Kind() == reflect.Float32 {
+			if abiField(outType, 0).Type.Kind() == reflect.Float32 {
 				// float32 values are NaN-boxed in FP regs; use low 32 bits only
 				f := []uintptr{syscall.f1, syscall.f2, syscall.f3, syscall.f4}
-				for i := 0; i < numFields; i++ {
+				for i := range numFields {
 					*(*uint32)(unsafe.Pointer(&buf[i*4])) = uint32(f[i])
 				}
 			} else {

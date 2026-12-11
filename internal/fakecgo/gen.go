@@ -94,8 +94,17 @@ var templateTrampolinesStubs = template.Must(template.New("trampolines").Parse(
 
 // these stubs are here because it is not possible to go:linkname directly the C functions
 {{ range .Symbols }}
+{{- if $.Call }}
+TEXT _{{.Name}}(SB), NOSPLIT, $0-0
+	CALL purego_{{.Name}}(SB)
+	// The NOP is the TOC restore slot. The linker rewrites it to
+	// MOVD 24(R1), R2 when linking PIC code.
+	WORD $0x60000000
+	RET
+{{- else }}
 TEXT _{{.Name}}(SB), NOSPLIT|NOFRAME, $0-0
 	JMP purego_{{.Name}}(SB)
+{{- end }}
 {{ end -}}
 `))
 
@@ -137,11 +146,13 @@ var (
 		{"pthread_create", [5]Arg{{"thread", "*pthread_t"}, {"attr", "*pthread_attr_t"}, {"start", "unsafe.Pointer"}, {"arg", "unsafe.Pointer"}}, "int32", nil},
 		{"pthread_detach", [5]Arg{{"thread", "pthread_t"}}, "int32", nil},
 		{"pthread_sigmask", [5]Arg{{"how", "sighow"}, {"ign", "*sigset_t"}, {"oset", "*sigset_t"}}, "int32", nil},
-		{"pthread_self", [5]Arg{}, "pthread_t", []string{"darwin"}},
+		{"pthread_self", [5]Arg{}, "pthread_t", []string{"darwin", "illumos"}},
 		{"pthread_get_stacksize_np", [5]Arg{{"thread", "pthread_t"}}, "size_t", []string{"darwin"}},
-		{"pthread_attr_getstacksize", [5]Arg{{"attr", "*pthread_attr_t"}, {"stacksize", "*size_t"}}, "int32", []string{"linux", "freebsd", "netbsd"}},
-		{"pthread_attr_setstacksize", [5]Arg{{"attr", "*pthread_attr_t"}, {"size", "size_t"}}, "int32", []string{"darwin"}},
-		{"pthread_attr_destroy", [5]Arg{{"attr", "*pthread_attr_t"}}, "int32", []string{"linux", "freebsd", "netbsd"}},
+		{"pthread_attr_getstacksize", [5]Arg{{"attr", "*pthread_attr_t"}, {"stacksize", "*size_t"}}, "int32", []string{"linux", "freebsd", "illumos", "netbsd"}},
+		{"pthread_attr_setstacksize", [5]Arg{{"attr", "*pthread_attr_t"}, {"size", "size_t"}}, "int32", []string{"darwin", "illumos"}},
+		{"pthread_attr_destroy", [5]Arg{{"attr", "*pthread_attr_t"}}, "int32", []string{"linux", "freebsd", "illumos", "netbsd"}},
+		{"pthread_attr_get_np", [5]Arg{{"thread", "pthread_t"}, {"attr", "*pthread_attr_t"}}, "int32", []string{"illumos"}},
+		{"pthread_attr_getstack", [5]Arg{{"attr", "*pthread_attr_t"}, {"stackaddr", "*uintptr"}, {"stacksize", "*size_t"}}, "int32", []string{"illumos"}},
 		{"pthread_mutex_lock", [5]Arg{{"mutex", "*pthread_mutex_t"}}, "int32", nil},
 		{"pthread_mutex_unlock", [5]Arg{{"mutex", "*pthread_mutex_t"}}, "int32", nil},
 		{"pthread_cond_broadcast", [5]Arg{{"cond", "*pthread_cond_t"}}, "int32", nil},
@@ -154,7 +165,7 @@ var funcs = map[string]any{
 	"imports":   imports,
 }
 
-var GOOSes = []string{"darwin", "freebsd", "linux", "netbsd"}
+var GOOSes = []string{"darwin", "freebsd", "illumos", "linux", "netbsd"}
 
 func imports(symbols []Symbol) string {
 	if len(symbols) == 0 {
@@ -240,9 +251,33 @@ type dynamicImport struct {
 }
 
 type fileContent struct {
+	Call           bool // Used only by templateTrampolinesStubs to avoid tail calls.
 	Tag            string
 	Symbols        []Symbol
 	DynamicImports []dynamicImport
+}
+
+var trampolineArchConstraints = map[string]string{
+	"linux": "!ppc64le",
+}
+
+func trampolineBuildTag(gooses []string) string {
+	tags := make([]string, len(gooses))
+	for i, goos := range gooses {
+		tags[i] = goos
+		if constraint := trampolineArchConstraints[goos]; constraint != "" {
+			tags[i] = "(" + goos + " && " + constraint + ")"
+		}
+	}
+	return strings.Join(tags, " || ")
+}
+
+func trampolineFileBuildTag(goos string) string {
+	tag := "!cgo"
+	if constraint := trampolineArchConstraints[goos]; constraint != "" {
+		tag += " && " + constraint
+	}
+	return tag
 }
 
 func run() error {
@@ -254,7 +289,9 @@ func run() error {
 	if err := execute(templateSymbols, "zsymbols.go", goosAgnosticContent); err != nil {
 		return err
 	}
-	if err := execute(templateTrampolinesStubs, "ztrampolines_stubs.s", goosAgnosticContent); err != nil {
+	goosAgnosticTrampolines := goosAgnosticContent
+	goosAgnosticTrampolines.Tag = "!cgo && (" + trampolineBuildTag(GOOSes) + ")"
+	if err := execute(templateTrampolinesStubs, "ztrampolines_stubs.s", goosAgnosticTrampolines); err != nil {
 		return err
 	}
 	goosAgnosticLibCSymbols := filterSymbols(libcSymbols, "")
@@ -268,7 +305,11 @@ func run() error {
 			pthreadSO = "/usr/lib/libSystem.B.dylib"
 		case "freebsd":
 			libcSO = "libc.so.7"
-			pthreadSO = "libpthread.so"
+			pthreadSO = "libthr.so.3"
+		case "illumos":
+			// pthreads are part of libc. Same name as the runtime uses.
+			libcSO = "libc.so"
+			pthreadSO = "libc.so"
 		case "linux":
 			libcSO = "libc.so.6"
 			pthreadSO = "libpthread.so.0"
@@ -290,10 +331,23 @@ func run() error {
 			return err
 		}
 		if len(goosSymbols) != 0 {
+			located.Tag = trampolineFileBuildTag(goos)
 			if err := execute(templateTrampolinesStubs, fmt.Sprintf("ztrampolines_%s.s", goos), located); err != nil {
 				return err
 			}
 		}
+	}
+	ppc64leContent := fileContent{
+		Call:    true,
+		Symbols: filterSymbols(allSymbols, ""),
+		Tag:     "!cgo",
+	}
+	if err := execute(templateTrampolinesStubs, "ztrampolines_stubs_linux_ppc64le.s", ppc64leContent); err != nil {
+		return err
+	}
+	ppc64leContent.Symbols = filterSymbols(allSymbols, "linux")
+	if err := execute(templateTrampolinesStubs, "ztrampolines_linux_ppc64le.s", ppc64leContent); err != nil {
+		return err
 	}
 	return nil
 }
