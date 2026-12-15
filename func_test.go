@@ -729,8 +729,6 @@ func TestABI_ArgumentPassing(t *testing.T) {
 	})
 
 	t.Run("syscall_fixed", func(t *testing.T) {
-		// Each SyscallK calls fixed_arity_K, which takes exactly K arguments, so that
-		// the test also passes on Windows, where only the passed arguments are loaded.
 		calls := []func(fn uintptr) (got, gotN uintptr){
 			func(fn uintptr) (uintptr, uintptr) {
 				r, _, _ := purego.Syscall0(fn)

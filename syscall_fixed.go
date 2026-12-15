@@ -5,10 +5,6 @@
 
 package purego
 
-// The fixed-arity variants of SyscallN below do not allocate: a variadic argument slice
-// always escapes to the heap because SyscallN has //go:uintptrescapes, but the slice
-// literals here stay on the stack.
-
 // Syscall0 is like [SyscallN] but takes exactly zero arguments.
 //
 //go:uintptrescapes

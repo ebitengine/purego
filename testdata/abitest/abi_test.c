@@ -130,9 +130,6 @@ void stack_25_int64_exceeds(char *buf, size_t bufsize, int64_t a1, int64_t a2, i
              a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25);
 }
 
-// fixed_arity_N takes exactly N arguments and returns 1*a1 + 2*a2 + ... + N*aN,
-// so that a missing, extra or swapped argument changes the result. fixed_arity_0
-// returns 42. They test Syscall0-Syscall15 with each arity.
 uintptr_t fixed_arity_0(void) {
     return 42;
 }
