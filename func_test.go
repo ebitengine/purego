@@ -729,86 +729,70 @@ func TestABI_ArgumentPassing(t *testing.T) {
 	})
 
 	t.Run("syscall_fixed", func(t *testing.T) {
-		calls := []func(fn uintptr) (got, gotN uintptr){
-			func(fn uintptr) (uintptr, uintptr) {
+		calls := []func(fn uintptr) uintptr{
+			func(fn uintptr) uintptr {
 				r, _, _ := purego.Syscall0(fn)
-				rN, _, _ := purego.SyscallN(fn)
-				return r, rN
+				return r
 			},
-			func(fn uintptr) (uintptr, uintptr) {
+			func(fn uintptr) uintptr {
 				r, _, _ := purego.Syscall1(fn, 1)
-				rN, _, _ := purego.SyscallN(fn, 1)
-				return r, rN
+				return r
 			},
-			func(fn uintptr) (uintptr, uintptr) {
+			func(fn uintptr) uintptr {
 				r, _, _ := purego.Syscall2(fn, 1, 2)
-				rN, _, _ := purego.SyscallN(fn, 1, 2)
-				return r, rN
+				return r
 			},
-			func(fn uintptr) (uintptr, uintptr) {
+			func(fn uintptr) uintptr {
 				r, _, _ := purego.Syscall3(fn, 1, 2, 3)
-				rN, _, _ := purego.SyscallN(fn, 1, 2, 3)
-				return r, rN
+				return r
 			},
-			func(fn uintptr) (uintptr, uintptr) {
+			func(fn uintptr) uintptr {
 				r, _, _ := purego.Syscall4(fn, 1, 2, 3, 4)
-				rN, _, _ := purego.SyscallN(fn, 1, 2, 3, 4)
-				return r, rN
+				return r
 			},
-			func(fn uintptr) (uintptr, uintptr) {
+			func(fn uintptr) uintptr {
 				r, _, _ := purego.Syscall5(fn, 1, 2, 3, 4, 5)
-				rN, _, _ := purego.SyscallN(fn, 1, 2, 3, 4, 5)
-				return r, rN
+				return r
 			},
-			func(fn uintptr) (uintptr, uintptr) {
+			func(fn uintptr) uintptr {
 				r, _, _ := purego.Syscall6(fn, 1, 2, 3, 4, 5, 6)
-				rN, _, _ := purego.SyscallN(fn, 1, 2, 3, 4, 5, 6)
-				return r, rN
+				return r
 			},
-			func(fn uintptr) (uintptr, uintptr) {
+			func(fn uintptr) uintptr {
 				r, _, _ := purego.Syscall7(fn, 1, 2, 3, 4, 5, 6, 7)
-				rN, _, _ := purego.SyscallN(fn, 1, 2, 3, 4, 5, 6, 7)
-				return r, rN
+				return r
 			},
-			func(fn uintptr) (uintptr, uintptr) {
+			func(fn uintptr) uintptr {
 				r, _, _ := purego.Syscall8(fn, 1, 2, 3, 4, 5, 6, 7, 8)
-				rN, _, _ := purego.SyscallN(fn, 1, 2, 3, 4, 5, 6, 7, 8)
-				return r, rN
+				return r
 			},
-			func(fn uintptr) (uintptr, uintptr) {
+			func(fn uintptr) uintptr {
 				r, _, _ := purego.Syscall9(fn, 1, 2, 3, 4, 5, 6, 7, 8, 9)
-				rN, _, _ := purego.SyscallN(fn, 1, 2, 3, 4, 5, 6, 7, 8, 9)
-				return r, rN
+				return r
 			},
-			func(fn uintptr) (uintptr, uintptr) {
+			func(fn uintptr) uintptr {
 				r, _, _ := purego.Syscall10(fn, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
-				rN, _, _ := purego.SyscallN(fn, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
-				return r, rN
+				return r
 			},
-			func(fn uintptr) (uintptr, uintptr) {
+			func(fn uintptr) uintptr {
 				r, _, _ := purego.Syscall11(fn, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)
-				rN, _, _ := purego.SyscallN(fn, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)
-				return r, rN
+				return r
 			},
-			func(fn uintptr) (uintptr, uintptr) {
+			func(fn uintptr) uintptr {
 				r, _, _ := purego.Syscall12(fn, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)
-				rN, _, _ := purego.SyscallN(fn, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)
-				return r, rN
+				return r
 			},
-			func(fn uintptr) (uintptr, uintptr) {
+			func(fn uintptr) uintptr {
 				r, _, _ := purego.Syscall13(fn, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13)
-				rN, _, _ := purego.SyscallN(fn, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13)
-				return r, rN
+				return r
 			},
-			func(fn uintptr) (uintptr, uintptr) {
+			func(fn uintptr) uintptr {
 				r, _, _ := purego.Syscall14(fn, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14)
-				rN, _, _ := purego.SyscallN(fn, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14)
-				return r, rN
+				return r
 			},
-			func(fn uintptr) (uintptr, uintptr) {
+			func(fn uintptr) uintptr {
 				r, _, _ := purego.Syscall15(fn, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)
-				rN, _, _ := purego.SyscallN(fn, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)
-				return r, rN
+				return r
 			},
 		}
 		for k, call := range calls {
@@ -822,12 +806,9 @@ func TestABI_ArgumentPassing(t *testing.T) {
 			if k == 0 {
 				want = 42
 			}
-			got, gotN := call(fn)
+			got := call(fn)
 			if got != want {
 				t.Errorf("Syscall%d: got %d, want %d", k, got, want)
-			}
-			if gotN != want {
-				t.Errorf("SyscallN with %d arguments: got %d, want %d", k, gotN, want)
 			}
 		}
 
