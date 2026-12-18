@@ -728,6 +728,100 @@ func TestABI_ArgumentPassing(t *testing.T) {
 		}
 	})
 
+	t.Run("syscall_fixed", func(t *testing.T) {
+		calls := []func(fn uintptr) uintptr{
+			func(fn uintptr) uintptr {
+				r, _, _ := purego.Syscall0(fn)
+				return r
+			},
+			func(fn uintptr) uintptr {
+				r, _, _ := purego.Syscall1(fn, 1)
+				return r
+			},
+			func(fn uintptr) uintptr {
+				r, _, _ := purego.Syscall2(fn, 1, 2)
+				return r
+			},
+			func(fn uintptr) uintptr {
+				r, _, _ := purego.Syscall3(fn, 1, 2, 3)
+				return r
+			},
+			func(fn uintptr) uintptr {
+				r, _, _ := purego.Syscall4(fn, 1, 2, 3, 4)
+				return r
+			},
+			func(fn uintptr) uintptr {
+				r, _, _ := purego.Syscall5(fn, 1, 2, 3, 4, 5)
+				return r
+			},
+			func(fn uintptr) uintptr {
+				r, _, _ := purego.Syscall6(fn, 1, 2, 3, 4, 5, 6)
+				return r
+			},
+			func(fn uintptr) uintptr {
+				r, _, _ := purego.Syscall7(fn, 1, 2, 3, 4, 5, 6, 7)
+				return r
+			},
+			func(fn uintptr) uintptr {
+				r, _, _ := purego.Syscall8(fn, 1, 2, 3, 4, 5, 6, 7, 8)
+				return r
+			},
+			func(fn uintptr) uintptr {
+				r, _, _ := purego.Syscall9(fn, 1, 2, 3, 4, 5, 6, 7, 8, 9)
+				return r
+			},
+			func(fn uintptr) uintptr {
+				r, _, _ := purego.Syscall10(fn, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
+				return r
+			},
+			func(fn uintptr) uintptr {
+				r, _, _ := purego.Syscall11(fn, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)
+				return r
+			},
+			func(fn uintptr) uintptr {
+				r, _, _ := purego.Syscall12(fn, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)
+				return r
+			},
+			func(fn uintptr) uintptr {
+				r, _, _ := purego.Syscall13(fn, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13)
+				return r
+			},
+			func(fn uintptr) uintptr {
+				r, _, _ := purego.Syscall14(fn, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14)
+				return r
+			},
+			func(fn uintptr) uintptr {
+				r, _, _ := purego.Syscall15(fn, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)
+				return r
+			},
+		}
+		for k, call := range calls {
+			name := fmt.Sprintf("fixed_arity_%d", k)
+			fn, err := load.OpenSymbol(lib, name)
+			if err != nil {
+				t.Fatalf("OpenSymbol(%s) failed: %v", name, err)
+			}
+			// With the arguments 1..k, fixed_arity_k returns 1*1 + 2*2 + ... + k*k.
+			want := uintptr(k * (k + 1) * (2*k + 1) / 6)
+			if k == 0 {
+				want = 42
+			}
+			got := call(fn)
+			if got != want {
+				t.Errorf("Syscall%d: got %d, want %d", k, got, want)
+			}
+		}
+
+		// Avoiding the allocation of SyscallN's variadic slice is the point of the fixed-arity variants.
+		fn3, err := load.OpenSymbol(lib, "fixed_arity_3")
+		if err != nil {
+			t.Fatalf("OpenSymbol(fixed_arity_3) failed: %v", err)
+		}
+		if n := testing.AllocsPerRun(100, func() { purego.Syscall3(fn3, 1, 2, 3) }); n != 0 {
+			t.Errorf("Syscall3: got %v allocs per call, want 0", n)
+		}
+	})
+
 	t.Run("32_mixed_int_float", func(t *testing.T) {
 		if unsafe.Sizeof(uintptr(0)) == 4 {
 			t.Skip("requires 64-bit uintptr slots")

@@ -72,6 +72,12 @@ func syscall_SyscallN(fn uintptr, sysargs []uintptr, floats []uintptr, r8 uintpt
 //
 //go:uintptrescapes
 func SyscallN(fn uintptr, args ...uintptr) (r1, r2, err uintptr) {
+	return syscallN(fn, args)
+}
+
+// syscallN calls fn with args. Its callers must be marked //go:uintptrescapes
+// so that the objects their arguments point to stay alive during the call.
+func syscallN(fn uintptr, args []uintptr) (r1, r2, err uintptr) {
 	if fn == 0 {
 		panic("purego: fn is nil")
 	}
