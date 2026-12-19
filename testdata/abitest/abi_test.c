@@ -288,6 +288,49 @@ int32_t stack_slice(uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4,
     return p[0] + x;
 }
 
+float float_overflow_9_f32(
+    float f1, float f2, float f3, float f4, float f5, float f6, float f7, float f8,
+    float f9
+) {
+    return f1 * 1.0f + f2 * 2.0f + f3 * 3.0f + f4 * 4.0f +
+           f5 * 5.0f + f6 * 6.0f + f7 * 7.0f + f8 * 8.0f +
+           f9 * 9.0f;
+}
+
+double float_overflow_9_f64(
+    double f1, double f2, double f3, double f4, double f5, double f6, double f7, double f8,
+    double f9
+) {
+    return f1 * 1.0 + f2 * 2.0 + f3 * 3.0 + f4 * 4.0 +
+           f5 * 5.0 + f6 * 6.0 + f7 * 7.0 + f8 * 8.0 +
+           f9 * 9.0;
+}
+
+float float_overflow_8_i64_9_f32(
+    int64_t a1, int64_t a2, int64_t a3, int64_t a4,
+    int64_t a5, int64_t a6, int64_t a7, int64_t a8,
+    float f1, float f2, float f3, float f4, float f5, float f6, float f7, float f8,
+    float f9
+) {
+    return (float)(a1 * 1 + a2 * 2 + a3 * 3 + a4 * 4 +
+                   a5 * 5 + a6 * 6 + a7 * 7 + a8 * 8) +
+           f1 * 1.0f + f2 * 2.0f + f3 * 3.0f + f4 * 4.0f +
+           f5 * 5.0f + f6 * 6.0f + f7 * 7.0f + f8 * 8.0f +
+           f9 * 9.0f;
+}
+
+float float_overflow_18_f32(
+    float f1, float f2, float f3, float f4, float f5, float f6, float f7, float f8,
+    float f9, float f10, float f11, float f12, float f13, float f14, float f15, float f16,
+    float f17, float f18
+) {
+    return f1 * 1.0f + f2 * 2.0f + f3 * 3.0f + f4 * 4.0f +
+           f5 * 5.0f + f6 * 6.0f + f7 * 7.0f + f8 * 8.0f +
+           f9 * 9.0f + f10 * 10.0f + f11 * 11.0f + f12 * 12.0f +
+           f13 * 13.0f + f14 * 14.0f + f15 * 15.0f + f16 * 16.0f +
+           f17 * 17.0f + f18 * 18.0f;
+}
+
 #if defined(__i386__) || defined(__x86_64__)
 // stack_misalignment returns the caller's stack pointer modulo 16 at the call.
 // The i386 System V and x86-64 ABIs require it to be 0.

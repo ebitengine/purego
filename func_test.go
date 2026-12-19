@@ -635,7 +635,7 @@ func TestABI_ArgumentPassing(t *testing.T) {
 				t.Skip("ppc64le retains the 15-argument limit")
 			}
 			if (tt.name == "10_float32" || tt.name == "arm_int64_unaligned_on_stack_after_floats") &&
-				(runtime.GOARCH == "loong64" || runtime.GOARCH == "ppc64le" || runtime.GOARCH == "riscv64" || runtime.GOARCH == "s390x") {
+				(runtime.GOARCH == "ppc64le" || runtime.GOARCH == "s390x") {
 				t.Skip("float32 stack arguments not yet supported on this platform")
 			}
 			// Struct tests require Darwin ARM64 or AMD64
@@ -848,6 +848,74 @@ func TestABI_ArgumentPassing(t *testing.T) {
 			t.Fatalf("stack_32_mixed_int_float: got %f, want %f", got, want)
 		}
 	})
+
+	t.Run("float_overflow_9_f32", func(t *testing.T) {
+		if runtime.GOARCH == "ppc64le" || runtime.GOARCH == "s390x" {
+			t.Skip("float32 stack arguments not yet supported on this platform")
+		}
+		var fn func(float32, float32, float32, float32, float32, float32, float32, float32, float32) float32
+		purego.RegisterLibFunc(&fn, lib, "float_overflow_9_f32")
+		got := fn(1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5, 9.5)
+		const want = float32(307.5)
+		if got != want {
+			t.Fatalf("float_overflow_9_f32: got %v, want %v", got, want)
+		}
+	})
+
+	t.Run("float_overflow_9_f64", func(t *testing.T) {
+		if runtime.GOARCH == "ppc64le" {
+			t.Skip("more than 8 float arguments are not yet supported on ppc64le")
+		}
+		var fn func(float64, float64, float64, float64, float64, float64, float64, float64, float64) float64
+		purego.RegisterLibFunc(&fn, lib, "float_overflow_9_f64")
+		got := fn(1.25, 2.25, 3.25, 4.25, 5.25, 6.25, 7.25, 8.25, 9.25)
+		const want = float64(296.25)
+		if got != want {
+			t.Fatalf("float_overflow_9_f64: got %v, want %v", got, want)
+		}
+	})
+
+	t.Run("float_overflow_8_i64_9_f32", func(t *testing.T) {
+		if runtime.GOARCH == "ppc64le" || runtime.GOARCH == "s390x" {
+			t.Skip("float32 stack arguments not yet supported on this platform")
+		}
+		var fn func(
+			int64, int64, int64, int64, int64, int64, int64, int64,
+			float32, float32, float32, float32, float32, float32, float32, float32,
+			float32,
+		) float32
+		purego.RegisterLibFunc(&fn, lib, "float_overflow_8_i64_9_f32")
+		got := fn(
+			1, 2, 3, 4, 5, 6, 7, 8,
+			1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5,
+			9.5,
+		)
+		const want = float32(511.5)
+		if got != want {
+			t.Fatalf("float_overflow_8_i64_9_f32: got %v, want %v", got, want)
+		}
+	})
+
+	t.Run("float_overflow_18_f32", func(t *testing.T) {
+		if runtime.GOARCH == "ppc64le" || runtime.GOARCH == "s390x" {
+			t.Skip("float32 stack arguments not yet supported on this platform")
+		}
+		var fn func(
+			float32, float32, float32, float32, float32, float32, float32, float32,
+			float32, float32, float32, float32, float32, float32, float32, float32,
+			float32, float32,
+		) float32
+		purego.RegisterLibFunc(&fn, lib, "float_overflow_18_f32")
+		got := fn(
+			1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5,
+			9.5, 10.5, 11.5, 12.5, 13.5, 14.5, 15.5, 16.5,
+			17.5, 18.5,
+		)
+		const want = float32(2194.5)
+		if got != want {
+			t.Fatalf("float_overflow_18_f32: got %v, want %v", got, want)
+		}
+	})
 }
 
 func TestABI_TooManyArguments(t *testing.T) {
@@ -890,6 +958,38 @@ func TestABI_TooManyArguments(t *testing.T) {
 				int64, int64, int64, int64, int64, int64, int64, int64,
 			)
 			purego.RegisterFunc(&fn, 1)
+		})
+	})
+
+	t.Run("registerfunc_lp64d_float_overflow_limit", func(t *testing.T) {
+		if runtime.GOARCH != "loong64" && runtime.GOARCH != "riscv64" {
+			t.Skip("LP64D float-to-GPR overflow limit only applies to loong64 and riscv64")
+		}
+		// 8 FPRs + 8 GPRs + 24 stack slots = 40 float64 arguments fit within maxArgs=32.
+		in40 := make([]reflect.Type, 40)
+		for i := range in40 {
+			in40[i] = reflect.TypeFor[float64]()
+		}
+		purego.RegisterFunc(reflect.New(reflect.FuncOf(in40, nil, false)).Interface(), 1)
+
+		// 41 float64 arguments need 25 stack slots, exceeding the 24-slot limit.
+		in41 := make([]reflect.Type, 41)
+		for i := range in41 {
+			in41[i] = reflect.TypeFor[float64]()
+		}
+		mustPanic(t, "purego: too many stack arguments", func() {
+			purego.RegisterFunc(reflect.New(reflect.FuncOf(in41, nil, false)).Interface(), 1)
+		})
+
+		// A callback func argument consumes one integer register, leaving only 7 GPRs
+		// for overflowing floats, so func() + 40 float64s needs 25 stack slots and must panic.
+		inFuncAnd40 := make([]reflect.Type, 41)
+		inFuncAnd40[0] = reflect.TypeFor[func()]()
+		for i := 1; i < len(inFuncAnd40); i++ {
+			inFuncAnd40[i] = reflect.TypeFor[float64]()
+		}
+		mustPanic(t, "purego: too many stack arguments", func() {
+			purego.RegisterFunc(reflect.New(reflect.FuncOf(inFuncAnd40, nil, false)).Interface(), 1)
 		})
 	})
 

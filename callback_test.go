@@ -597,3 +597,89 @@ func TestRegisterFuncKeepNonFinalAnyArgument(t *testing.T) {
 		t.Errorf("the second C argument = %d, want 7", second)
 	}
 }
+
+func TestCallbackFloatOverflow(t *testing.T) {
+	libFileName := filepath.Join(t.TempDir(), "libcbtest.so")
+	if err := testlib.BuildSharedLib(t, "CC", libFileName, filepath.Join("testdata", "libcbtest", "callback_test.c")); err != nil {
+		t.Fatal(err)
+	}
+
+	lib, err := purego.Dlopen(libFileName, purego.RTLD_NOW|purego.RTLD_GLOBAL)
+	if err != nil {
+		t.Fatalf("Dlopen(%q) failed: %v", libFileName, err)
+	}
+
+	t.Run("9_float32", func(t *testing.T) {
+		if runtime.GOARCH == "ppc64le" || runtime.GOARCH == "s390x" {
+			t.Skip("float32 stack arguments not yet supported on this platform")
+		}
+		var call func(cb uintptr) int64
+		purego.RegisterLibFunc(&call, lib, "callCallback9Float32")
+		cb := purego.NewCallback(func(f1, f2, f3, f4, f5, f6, f7, f8, f9 float32) int64 {
+			sum := f1*1 + f2*2 + f3*3 + f4*4 + f5*5 + f6*6 + f7*7 + f8*8 + f9*9
+			return int64(sum * 2)
+		})
+		const want = int64(615)
+		if got := call(cb); got != want {
+			t.Errorf("callCallback9Float32() = %d, want %d", got, want)
+		}
+	})
+
+	t.Run("9_float64", func(t *testing.T) {
+		if runtime.GOARCH == "ppc64le" {
+			t.Skip("more than 8 float arguments are not yet supported on ppc64le")
+		}
+		var call func(cb uintptr) int64
+		purego.RegisterLibFunc(&call, lib, "callCallback9Float64")
+		cb := purego.NewCallback(func(f1, f2, f3, f4, f5, f6, f7, f8, f9 float64) int64 {
+			sum := f1*1 + f2*2 + f3*3 + f4*4 + f5*5 + f6*6 + f7*7 + f8*8 + f9*9
+			return int64(sum * 4)
+		})
+		const want = int64(1185)
+		if got := call(cb); got != want {
+			t.Errorf("callCallback9Float64() = %d, want %d", got, want)
+		}
+	})
+
+	t.Run("8_int64_9_float32", func(t *testing.T) {
+		if runtime.GOARCH == "ppc64le" || runtime.GOARCH == "s390x" {
+			t.Skip("float32 stack arguments not yet supported on this platform")
+		}
+		var call func(cb uintptr) int64
+		purego.RegisterLibFunc(&call, lib, "callCallback8Int64And9Float32")
+		cb := purego.NewCallback(func(
+			a1, a2, a3, a4, a5, a6, a7, a8 int64,
+			f1, f2, f3, f4, f5, f6, f7, f8, f9 float32,
+		) int64 {
+			intSum := a1*1 + a2*2 + a3*3 + a4*4 + a5*5 + a6*6 + a7*7 + a8*8
+			floatSum := f1*1 + f2*2 + f3*3 + f4*4 + f5*5 + f6*6 + f7*7 + f8*8 + f9*9
+			return intSum + int64(floatSum*2)
+		})
+		const want = int64(819)
+		if got := call(cb); got != want {
+			t.Errorf("callCallback8Int64And9Float32() = %d, want %d", got, want)
+		}
+	})
+
+	t.Run("18_float32", func(t *testing.T) {
+		if runtime.GOARCH == "ppc64le" || runtime.GOARCH == "s390x" {
+			t.Skip("float32 stack arguments not yet supported on this platform")
+		}
+		var call func(cb uintptr) int64
+		purego.RegisterLibFunc(&call, lib, "callCallback18Float32")
+		cb := purego.NewCallback(func(
+			f1, f2, f3, f4, f5, f6, f7, f8,
+			f9, f10, f11, f12, f13, f14, f15, f16,
+			f17, f18 float32,
+		) int64 {
+			sum := f1*1 + f2*2 + f3*3 + f4*4 + f5*5 + f6*6 + f7*7 + f8*8 +
+				f9*9 + f10*10 + f11*11 + f12*12 + f13*13 + f14*14 + f15*15 + f16*16 +
+				f17*17 + f18*18
+			return int64(sum * 2)
+		})
+		const want = int64(4389)
+		if got := call(cb); got != want {
+			t.Errorf("callCallback18Float32() = %d, want %d", got, want)
+		}
+	})
+}

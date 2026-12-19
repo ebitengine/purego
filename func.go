@@ -173,6 +173,13 @@ func RegisterFunc(fptr any, cfn uintptr) {
 						panic("purego: CDecl must be the first argument")
 					}
 				}
+				if floatsOverflowToIntRegs() {
+					if ints < numOfIntegerRegisters() {
+						ints++
+					} else {
+						stack++
+					}
+				}
 			case reflect.String, reflect.Uintptr, reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32,
 				reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Pointer, reflect.UnsafePointer,
 				reflect.Slice, reflect.Bool:
@@ -212,6 +219,8 @@ func RegisterFunc(fptr any, cfn uintptr) {
 				}
 				if floats < floatArgRegs {
 					floats++
+				} else if floatsOverflowToIntRegs() && ints < numOfIntegerRegisters() {
+					ints += usesSlots
 				} else {
 					stack += usesSlots
 				}
@@ -302,6 +311,8 @@ func RegisterFunc(fptr any, cfn uintptr) {
 				if numFloats < floatArgRegs {
 					floats[numFloats] = x
 					numFloats++
+				} else if floatsOverflowToIntRegs() {
+					addInt(x)
 				} else {
 					addStack(x)
 				}
@@ -693,6 +704,13 @@ const isDarwin = runtime.GOOS == "darwin" || runtime.GOOS == "ios"
 
 func roundUpTo8(val uintptr) uintptr {
 	return (val + align8ByteMask) &^ align8ByteMask
+}
+
+// floatsOverflowToIntRegs reports whether floating-point scalar arguments
+// beyond the floating-point argument registers spill into general-purpose
+// integer registers before using the stack (LP64D ABI on loong64 and riscv64).
+func floatsOverflowToIntRegs() bool {
+	return runtime.GOARCH == "loong64" || runtime.GOARCH == "riscv64"
 }
 
 func numOfFloatRegisters() int {

@@ -281,6 +281,11 @@ func callbackWrapReflect(a *callbackArgs, fn reflect.Value) {
 			}
 
 			if floatsN+slots > numOfFloatRegisters() {
+				if floatsOverflowToIntRegs() && intsN+slots <= numOfIntegerRegisters() {
+					args[i] = reflect.NewAt(inType, a.integerRegister(intsN)).Elem()
+					intsN += slots
+					continue
+				}
 				if isDarwin && runtime.GOARCH == "arm64" {
 					// Darwin ARM64: read from packed stack with proper alignment
 					args[i] = callbackArgFromStack(a.args, stackSlot, &stackByteOffset, inType)
