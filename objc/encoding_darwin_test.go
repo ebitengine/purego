@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strings"
 	"structs"
+	"sync/atomic"
 	"testing"
 	"unsafe"
 
@@ -27,6 +28,11 @@ type encodeTypeTestStruct struct {
 type encodeTypeArrayTestStruct struct {
 	_      structs.HostLayout
 	Values [3]int32
+}
+
+type encodeTypePointerTestStruct struct {
+	_   structs.HostLayout
+	Ptr *encodeTypeTestStruct
 }
 
 type encodeTypeHandleTestStruct struct {
@@ -62,6 +68,9 @@ var encodeTypeTests = []struct {
 	{reflect.TypeFor[*[]int](), "void *", "^v"},
 	{reflect.TypeFor[**map[int]int](), "void **", "^^v"},
 	{reflect.TypeFor[ID](), "id", "@"},
+	{reflect.TypeFor[Block](), "void (^)(void)", "@?"},
+	{reflect.TypeFor[*Protocol](), "Protocol *", "@"},
+	{reflect.TypeFor[**Protocol](), "Protocol **", "^@"},
 	{reflect.TypeFor[Class](), "Class", "#"},
 	{reflect.TypeFor[SEL](), "SEL", ":"},
 	{reflect.TypeFor[IMP](), "IMP", "^?"},
@@ -72,6 +81,10 @@ var encodeTypeTests = []struct {
 	{reflect.TypeFor[*IMP](), "IMP *", "^^?"},
 	{reflect.TypeFor[encodeTypeHandleTestStruct](), "struct encodeTypeHandleTestStruct", "{encodeTypeHandleTestStruct=^?^{objc_ivar}^{objc_property}}"},
 	{reflect.TypeFor[encodeTypeTestStruct](), "struct encodeTypeTestStruct", "{encodeTypeTestStruct=id}"},
+	{reflect.TypeFor[*encodeTypeTestStruct](), "struct encodeTypeTestStruct *", "^{encodeTypeTestStruct=id}"},
+	{reflect.TypeFor[**encodeTypeTestStruct](), "struct encodeTypeTestStruct **", "^^{encodeTypeTestStruct}"},
+	{reflect.TypeFor[encodeTypePointerTestStruct](), "struct encodeTypePointerTestStruct", "{encodeTypePointerTestStruct=^{encodeTypeTestStruct}}"},
+	{reflect.TypeFor[*encodeTypePointerTestStruct](), "struct encodeTypePointerTestStruct *", "^{encodeTypePointerTestStruct=^{encodeTypeTestStruct}}"},
 	{reflect.TypeFor[[3]int32](), "int[3]", "[3i]"},
 	{reflect.TypeFor[[2][3]int32](), "int[2][3]", "[2[3i]]"},
 	{reflect.TypeFor[encodeTypeArrayTestStruct](), "struct encodeTypeArrayTestStruct", "{encodeTypeArrayTestStruct=[3i]}"},
@@ -109,6 +122,7 @@ func TestEncodeTypeMatchesClang(t *testing.T) {
 	src.WriteString("#include <stdio.h>\n#include <stdint.h>\n#include <objc/runtime.h>\n")
 	src.WriteString("struct encodeTypeTestStruct { int a; double b; };\n")
 	src.WriteString("struct encodeTypeArrayTestStruct { int values[3]; };\n")
+	src.WriteString("struct encodeTypePointerTestStruct { struct encodeTypeTestStruct *ptr; };\n")
 	src.WriteString("struct encodeTypeHandleTestStruct { IMP implementation; Ivar variable; objc_property_t metadata; };\n")
 	src.WriteString("int main(void) {\n")
 	for _, tt := range encodeTypeTests {
@@ -236,6 +250,118 @@ func TestBlockEncodeArrayErrors(t *testing.T) {
 				}
 			}()
 			new(blockCache).encode(typ)
+		})
+	}
+}
+
+var encodingTestClassID atomic.Uint64
+
+func TestRegisterClassMethodEncodings(t *testing.T) {
+	type CGPoint struct {
+		_    structs.HostLayout
+		X, Y float64
+	}
+
+	libobjc, err := purego.Dlopen("/usr/lib/libobjc.A.dylib", purego.RTLD_GLOBAL|purego.RTLD_NOW)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var classGetInstanceMethod func(Class, SEL) uintptr
+	var methodGetTypeEncoding func(uintptr) string
+	purego.RegisterLibFunc(&classGetInstanceMethod, libobjc, "class_getInstanceMethod")
+	purego.RegisterLibFunc(&methodGetTypeEncoding, libobjc, "method_getTypeEncoding")
+
+	tests := []struct {
+		sel  string
+		fn   any
+		want string
+	}{
+		{
+			sel:  "takeBlock:",
+			fn:   func(_ ID, _ SEL, _ Block) {},
+			want: "v@:@?",
+		},
+		{
+			sel:  "takePoint:",
+			fn:   func(_ ID, _ SEL, _ *CGPoint) {},
+			want: "v@:^{CGPoint=dd}",
+		},
+		{
+			sel:  "conformsToProtocol:",
+			fn:   func(_ ID, _ SEL, _ *Protocol) bool { return false },
+			want: "B@:@",
+		},
+	}
+
+	methods := make([]MethodDef, len(tests))
+	for i, tt := range tests {
+		methods[i] = MethodDef{
+			Cmd: RegisterName(tt.sel),
+			Fn:  tt.fn,
+		}
+	}
+
+	name := fmt.Sprintf("PuregoMethodEncodingTest%d", encodingTestClassID.Add(1))
+	class, err := RegisterClass(name, GetClass("NSObject"), nil, nil, methods)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tt := range tests {
+		method := classGetInstanceMethod(class, RegisterName(tt.sel))
+		if method == 0 {
+			t.Fatalf("class_getInstanceMethod(%q) = 0", tt.sel)
+		}
+		if got := methodGetTypeEncoding(method); got != tt.want {
+			t.Errorf("method_getTypeEncoding(%q) = %q; want %q", tt.sel, got, tt.want)
+		}
+	}
+}
+
+func TestBlockSignatureEncoding(t *testing.T) {
+	type CGPoint struct {
+		_    structs.HostLayout
+		X, Y float64
+	}
+
+	tests := []struct {
+		name string
+		fn   any
+		want string
+	}{
+		{
+			name: "int32 argument",
+			fn:   func(_ Block, _ int32) {},
+			want: "v@?i",
+		},
+		{
+			name: "block argument",
+			fn:   func(_ Block, _ Block) {},
+			want: "v@?@?",
+		},
+		{
+			name: "struct pointer argument",
+			fn:   func(_ Block, _ *CGPoint) {},
+			want: "v@?^{CGPoint=dd}",
+		},
+		{
+			name: "protocol argument",
+			fn:   func(_ Block, _ *Protocol) bool { return false },
+			want: "B@?@",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			block := NewBlock(tt.fn)
+			defer block.Release()
+			got, ok := block.signature()
+			if !ok {
+				t.Fatal("block has no signature")
+			}
+			if got != tt.want {
+				t.Errorf("block signature = %q; want %q", got, tt.want)
+			}
 		})
 	}
 }

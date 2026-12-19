@@ -136,7 +136,7 @@ func (*blockCache) encode(typ reflect.Type) *uint8 {
 		panic(fmt.Sprintf("objc: A Block implementation must take a Block as its first argument; got %v", typ.String()))
 	}
 
-	encoding += encId
+	encoding += encBlock
 	for i := 1; i < typ.NumIn(); i++ {
 		argType, err := encodeSignatureType(typ.In(i))
 		if err != nil {

@@ -413,6 +413,7 @@ func RegisterClass(name string, superClass Class, protocols []*Protocol, ivars [
 
 const (
 	encId          = "@"
+	encBlock       = "@?"
 	encClass       = "#"
 	encSelector    = ":"
 	encChar        = "c"
@@ -450,18 +451,21 @@ type encodingContext uint8
 
 const (
 	encodeTopLevel encodingContext = iota
+	encodeOutermostPointer
 	encodeInsidePointer
 	encodeStructField
 )
 
 // encodeTypeContext is like encodeType, but uses context to distinguish
-// standalone types, pointer targets, and struct fields.
+// standalone types, outermost pointer targets, deeper pointer targets, and struct fields.
 func encodeTypeContext(typ reflect.Type, context encodingContext) (string, error) {
 	switch typ {
 	case reflect.TypeFor[Class]():
 		return encClass, nil
-	case reflect.TypeFor[ID](), reflect.TypeFor[Block]():
+	case reflect.TypeFor[ID](), reflect.TypeFor[*Protocol]():
 		return encId, nil
+	case reflect.TypeFor[Block]():
+		return encBlock, nil
 	case reflect.TypeFor[SEL]():
 		return encSelector, nil
 	case reflect.TypeFor[IMP]():
@@ -510,7 +514,11 @@ func encodeTypeContext(typ reflect.Type, context encodingContext) (string, error
 	case reflect.Float64:
 		return encDouble, nil
 	case reflect.Pointer:
-		enc, err := encodeTypeContext(typ.Elem(), encodeInsidePointer)
+		elemContext := encodeInsidePointer
+		if context == encodeTopLevel {
+			elemContext = encodeOutermostPointer
+		}
+		enc, err := encodeTypeContext(typ.Elem(), elemContext)
 		if err != nil {
 			// A pointer to a type that has no encoding, such as a slice, is opaque.
 			return encUnsafePtr, nil
