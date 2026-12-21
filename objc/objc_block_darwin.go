@@ -108,7 +108,7 @@ type blockCache struct {
 	sync.Mutex
 	descriptorTemplate blockDescriptor
 	layoutTemplate     blockLayout
-	layouts            map[reflect.Type]blockLayout
+	layouts            map[reflect.Type]*blockLayout
 	Functions          *blockFunctionCache
 }
 
@@ -149,9 +149,12 @@ func (*blockCache) encode(typ reflect.Type) *uint8 {
 	return &append([]uint8(encoding), 0)[0]
 }
 
-// getLayout retrieves a blockLayout VALUE constructed with the supplied function type.
+// getLayout retrieves the blockLayout constructed with the supplied function type.
 // It will panic if the type is not a valid block function.
-func (b *blockCache) getLayout(typ reflect.Type) blockLayout {
+//
+// The returned layout lives on the Go heap and is cached for the life of the process,
+// so its address is stable. It must not be modified.
+func (b *blockCache) getLayout(typ reflect.Type) *blockLayout {
 	b.Lock()
 	defer b.Unlock()
 
@@ -161,7 +164,8 @@ func (b *blockCache) getLayout(typ reflect.Type) blockLayout {
 	}
 
 	// otherwise: create a layout, and populate it with the default templates
-	layout := b.layoutTemplate
+	layout := new(blockLayout)
+	*layout = b.layoutTemplate
 	layout.descriptor = &blockDescriptor{}
 	*layout.descriptor = b.descriptorTemplate
 
@@ -200,7 +204,7 @@ func newBlockCache() *blockCache {
 			isa:   GetClass(blockBaseClass),
 			flags: blockFlags,
 		},
-		layouts:   map[reflect.Type]blockLayout{},
+		layouts:   map[reflect.Type]*blockLayout{},
 		Functions: newBlockFunctionCache(),
 	}
 	cache.descriptorTemplate.dispose = purego.NewCallback(cache.Functions.Delete)
@@ -406,7 +410,10 @@ func NewBlock(fn any) Block {
 	// get or create a block layout for the callback.
 	layout := theBlocksCache.getLayout(reflect.TypeOf(fn))
 	// we created the layout in Go memory, so we'll copy it to a newly-created Objective-C object.
-	block := Block(unsafe.Pointer(&layout)).Copy()
+	// The layout is a cached heap object, not a local variable: Copy reaches C through a
+	// reflective call that can grow the goroutine stack, and a stack address held in a
+	// Block (an integer type) would not be updated, leaving C reading freed memory.
+	block := Block(unsafe.Pointer(layout)).Copy()
 	// associate the fn with the block we created before returning it.
 	return theBlocksCache.Functions.Store(block, reflect.ValueOf(fn))
 }
